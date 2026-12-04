@@ -8,7 +8,8 @@
 #   2. registers the small-agent extension from this folder in settings.json
 #   3. links <agent dir>/AGENTS.md to this folder's config/AGENTS.md (portable rules)
 #   4. writes a starter <agent dir>/MACHINE.md from what it detects (never overwrites)
-#   5. optional: SearXNG URL, LAN fetching, per-model compaction (see --help)
+#   5. web search backend: your SearXNG URL, or a local one it sets up (asks if run
+#      interactively), plus optional LAN fetching and per-model compaction (see --help)
 set -euo pipefail
 
 SEARXNG_PKG="npm:@blazer2k/pi-searxng@0.3.1"
@@ -21,9 +22,15 @@ usage() {
 	cat <<EOF
 Usage: $0 [options]
 
-  --searxng-url URL        SearXNG instance for web_search (needs the json format enabled),
-                           e.g. http://192.168.1.10:8888. Without it pi-searxng uses
-                           http://localhost:8888.
+  --searxng-url URL        Use your SearXNG instance for web_search (it needs the json format
+                           enabled), e.g. http://192.168.1.10:8888.
+  --setup-searxng          Set up a SearXNG on this machine instead: rootless podman Quadlet
+                           unit 'searxng-pi', starts with your session. With neither flag,
+                           an interactive run asks which one you want.
+  --searxng-port PORT      Port for --setup-searxng (default 8888).
+  --searxng-listen ADDR    Address for --setup-searxng (default 127.0.0.1; 0.0.0.0 shares it
+                           with your LAN).
+  --remove-searxng         Stop and delete the local searxng-pi (with or without --uninstall).
   --allow-private-urls     Let web_fetch read LAN/Tailscale addresses (off by default in
                            pi-searxng; bash can curl them anyway).
   --compaction SPEC        Make a model compact early. SPEC is PROVIDER/MODEL:WINDOW:AT, e.g.
@@ -44,10 +51,15 @@ die() { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 SEARXNG_URL="" ALLOW_PRIVATE=0 NO_WEB=0 UNINSTALL=0
+SETUP_SEARXNG=0 SX_PORT=8888 SX_LISTEN=127.0.0.1 REMOVE_SEARXNG=0 SX_LOCAL=0
 COMPACTIONS=()
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--searxng-url) SEARXNG_URL="${2:?--searxng-url needs a URL}"; shift 2 ;;
+		--setup-searxng) SETUP_SEARXNG=1; shift ;;
+		--searxng-port) SX_PORT="${2:?--searxng-port needs a port}"; shift 2 ;;
+		--searxng-listen) SX_LISTEN="${2:?--searxng-listen needs an address}"; shift 2 ;;
+		--remove-searxng) REMOVE_SEARXNG=1; shift ;;
 		--allow-private-urls) ALLOW_PRIVATE=1; shift ;;
 		--compaction) COMPACTIONS+=("${2:?--compaction needs PROVIDER/MODEL:WINDOW:AT}"); shift 2 ;;
 		--no-web) NO_WEB=1; shift ;;
@@ -61,6 +73,8 @@ done
 command -v pi >/dev/null || die "pi is not installed or not on PATH (https://pi.dev)"
 command -v python3 >/dev/null || die "python3 is needed to edit Pi's JSON settings"
 [ -f "$EXT/index.ts" ] && [ -f "$RULES" ] || die "run this from a complete pi-small-agent folder ($REPO)"
+[ -f "$REPO/lib/searxng.sh" ] || die "lib/searxng.sh is missing ($REPO)"
+. "$REPO/lib/searxng.sh"
 mkdir -p "$AGENT_DIR"
 SETTINGS="$AGENT_DIR/settings.json"
 
@@ -80,7 +94,9 @@ def ext_path(entry):
     return p[: -len("/index.ts")] if p.endswith("/index.ts") else p
 
 changed = True
-if op == "has-package":  # entries are "npm:..." or {"source": "npm:...", ...}
+if op == "get":  # get KEY (top level), prints "" if missing
+    v = data.get(args[0], ""); print(v if isinstance(v, str) else json.dumps(v)); sys.exit(0)
+elif op == "has-package":  # entries are "npm:..." or {"source": "npm:...", ...}
     pkgs = data.get("packages", [])
     sys.exit(0 if any(p == args[0] or (isinstance(p, dict) and p.get("source") == args[0]) for p in pkgs) else 1)
 elif op == "add-ext":
@@ -144,6 +160,12 @@ if [ "$UNINSTALL" = 1 ]; then
 		[ -n "$last" ] && say "your previous AGENTS.md is at $last"
 	fi
 	say "kept: MACHINE.md, small-agent.json, pi-searxng.json, compaction overrides"
+	if [ "$REMOVE_SEARXNG" = 1 ]; then searxng_local_remove
+	elif [ -f "$SX_UNIT" ]; then say "kept: local SearXNG (searxng-pi); remove it with --uninstall --remove-searxng"; fi
+	exit 0
+fi
+if [ "$REMOVE_SEARXNG" = 1 ]; then
+	searxng_local_remove
 	exit 0
 fi
 
@@ -212,17 +234,36 @@ EOF
 	ok "MACHINE.md written from detected facts: $machine (review it; add your other devices)"
 fi
 
-# 5. options
+# 5. web search backend
+if [ "$NO_WEB" = 0 ]; then
+	current=$(json "$AGENT_DIR/small-agent.json" get searxngUrl)
+	if [ -n "$SEARXNG_URL" ]; then :
+	elif [ "$SETUP_SEARXNG" = 1 ]; then searxng_local_setup "$SX_PORT" "$SX_LISTEN"
+	elif [ -n "$current" ]; then ok "SearXNG URL already set: $current"
+	elif [ -t 0 ] && [ -t 1 ]; then searxng_ask "$SX_PORT" "$SX_LISTEN"
+	else warn "no SearXNG configured: web_search will try http://localhost:8888 (use --searxng-url URL or --setup-searxng)"
+	fi
+fi
 if [ -n "$SEARXNG_URL" ]; then
 	r=$(json "$AGENT_DIR/small-agent.json" set searxngUrl "\"$SEARXNG_URL\"")
 	ok "SearXNG URL $SEARXNG_URL ($r)"
-	if have_curl=$(command -v curl); then
-		curl -fsS -m 10 "$SEARXNG_URL/search?q=test&format=json" -o /dev/null 2>/dev/null \
-			&& ok "SearXNG answers JSON searches" \
-			|| warn "no JSON answer from $SEARXNG_URL (is it reachable, and is 'json' in search.formats in its settings.yml?)"
-	fi
-elif [ "$NO_WEB" = 0 ] && [ ! -f "$AGENT_DIR/small-agent.json" ]; then
-	warn "no --searxng-url given: web_search will try http://localhost:8888"
+	searxng_ok "$SEARXNG_URL" && ok "SearXNG answers JSON searches" \
+		|| warn "no JSON answer from $SEARXNG_URL (is it reachable, and is 'json' in search.formats in its settings.yml?)"
+fi
+if [ "$SX_LOCAL" = 1 ] && [ -f "$machine" ] && ! grep -q "searxng-pi" "$machine"; then
+	python3 -I - "$machine" "$SEARXNG_URL" <<'PY'
+import sys
+path, url = sys.argv[1], sys.argv[2]
+note = (f"- SearXNG for web_search runs on this machine ({url}) as a rootless podman Quadlet unit: "
+        "`systemctl --user status searxng-pi --no-pager`, logs `journalctl --user -u searxng-pi -n 50 --no-pager`. "
+        "Config: ~/.config/searxng-pi/settings.yml, owned by the container uid, so edit it with `podman unshare`. "
+        "Update: `podman pull docker.io/searxng/searxng:latest && systemctl --user restart searxng-pi`.\n")
+text = open(path).read()
+i = text.find("\n# Other devices")
+text = text[:i].rstrip("\n") + "\n" + note + text[i:] if i >= 0 else text.rstrip("\n") + "\n" + note
+open(path, "w").write(text)
+PY
+	ok "noted the local SearXNG in MACHINE.md"
 fi
 if [ "$ALLOW_PRIVATE" = 1 ]; then
 	ok "web_fetch may read private addresses ($(json "$AGENT_DIR/pi-searxng.json" set allowPrivateUrls true))"
