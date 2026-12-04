@@ -4,8 +4,13 @@
   "private": true,
   "description": "Helps small (~9B) models work on their own in Pi: output cap, stuck nudge, sudo/destructive guards, minimal ask_user.",
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "pi": {
-    "extensions": ["./index.ts"]
-  }
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "license": "MIT"
 }

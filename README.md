@@ -65,3 +65,7 @@ tests/run-tests.sh
 ```
 
 The test installs into a throwaway Pi config dir. It runs a scripted mock model through Pi, checks the output cap, guards, stuck nudge, `ask_user`, date and machine notes, then uninstalls. No API credit is used and `~/.pi` is not touched.
+
+## License
+
+MIT, see [LICENSE](LICENSE). pi-searxng, which the installer downloads, has its own license.
