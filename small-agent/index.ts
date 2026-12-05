@@ -7,6 +7,7 @@
  *   stuck-nudge.ts  after repeated failures, tell the model to search the error
  *   guards.ts       sudo guard + confirmation for destructive commands
  *   ask-user.ts     minimal ask_user tool
+ *   llama-window.ts keep llama.cpp context windows current (for compaction)
  *
  * Settings: ~/.pi/agent/small-agent.json (see config.ts and README.md).
  */
@@ -16,6 +17,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerAskUser } from "./ask-user.ts";
 import { agentDir, loadConfig } from "./config.ts";
 import { registerGuards } from "./guards.ts";
+import { registerLlamaWindow } from "./llama-window.ts";
 import { registerOutputCap } from "./output-cap.ts";
 import { registerStuckNudge } from "./stuck-nudge.ts";
 
@@ -46,6 +48,7 @@ export default function (pi: ExtensionAPI) {
 	if (config.stuckNudge.enabled) registerStuckNudge(pi, config);
 	registerGuards(pi, config);
 	registerAskUser(pi);
+	if (config.llamaWindowSync) registerLlamaWindow(pi);
 
 	pi.on("before_agent_start", async (event) => {
 		const sections = event.systemPromptOptions.sections;

@@ -24,6 +24,8 @@ export interface SmallAgentConfig {
 		/** Failed tool calls in a row before the first nudge. */
 		afterFailures: number;
 	};
+	/** Re-read a llama.cpp model's context window from the router (see llama-window.ts). */
+	llamaWindowSync: boolean;
 	/** Default for pi-searxng's SEARXNG_URL when the env var is not set. */
 	searxngUrl?: string;
 	/** Per-machine facts added to the prompt. Default: <agent dir>/MACHINE.md */
@@ -35,6 +37,7 @@ export const DEFAULTS: SmallAgentConfig = {
 	destructiveGuard: true,
 	outputCap: { tools: ["bash", "web_fetch"], maxLines: 150, maxBytes: 8 * 1024 },
 	stuckNudge: { enabled: true, afterFailures: 3 },
+	llamaWindowSync: true,
 };
 
 export function agentDir(): string {

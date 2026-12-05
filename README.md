@@ -6,7 +6,7 @@ A setup for the [Pi coding agent](https://pi.dev) that helps small (~9B) models 
 |---|---|
 | `install.sh` | Installs, updates or removes the setup. |
 | `lib/searxng.sh` | The installer's SearXNG part: checks an instance, or sets up a local one with podman. |
-| `small-agent/` | Extension. It trims long output (bash, web_fetch) and keeps the full text in a file. A stuck nudge says "search the exact error" after repeated failures. A sudo guard pauses so the user can run root commands. Destructive commands need confirmation. It also adds a minimal `ask_user` tool, today's date, and the machine notes. See its README. |
+| `small-agent/` | Extension. It trims long output (bash, web_fetch) and keeps the full text in a file. A stuck nudge says "search the exact error" after repeated failures. A sudo guard pauses so the user can run root commands. Destructive commands need confirmation. It also adds a minimal `ask_user` tool, today's date, and the machine notes, and keeps llama.cpp context windows current. See its README. |
 | `config/AGENTS.md` | Portable working rules: search before guessing, keep output small, never wait for input, back up and verify, keep notes. |
 | `tests/` | A scripted mock model, for testing everything without API credit. |
 
@@ -50,7 +50,7 @@ By default, Pi compacts when the context is `reserveTokens` (16384) short of the
 - **Threshold:** 78% by default. Set it with `--compact-at PCT` (30–98), or in Pi with `/compact-threshold PCT`. Run `/compact-threshold` with no argument to see the threshold and where Pi's own compaction kicks in. It compacts before a prompt is sent and between tool batches during a run.
 - **Pi's own trigger** moves to `window - 4096`, so the percentage decides and Pi's check stays as a late safety net. The installer sets this only if `compaction.reserveTokens` isn't already in your settings.
 - **Recent history kept verbatim** drops from Pi's 20k to 8k tokens (`--keep-recent TOKENS` to change), so compacting still frees room on a 32k window. This is also set only if you haven't set it yourself, unless you pass the flag.
-- **llama.cpp router mode:** Pi's built-in `llama.cpp` provider takes each preset's window from the router. A loaded model reports its real `n_ctx`. An unloaded one uses the preset's `-c`/`ctx-size`; a preset without one counts as 128k until it is first loaded. So each preset gets its own threshold with no per-model setup. Connect Pi with `/login llama.cpp` (router URL, empty key): in Pi 1.8.0 the `LLAMA_BASE_URL` variable alone leaves the provider with no models.
+- **llama.cpp router mode:** Pi's built-in `llama.cpp` provider takes each preset's window from the router. A loaded model reports its real `n_ctx`. An unloaded one uses the preset's `-c`/`ctx-size`; a preset without one counts as 128k until it is first loaded. So each preset gets its own threshold with no per-model setup. Connect Pi with `/login llama.cpp` (router URL, empty key): in Pi 1.8.0 the `LLAMA_BASE_URL` variable alone leaves the provider with no models. Pi stores each model's window and doesn't fetch it again by itself; small-agent asks the router at session start and after the first turn, so a changed preset is picked up.
 - `--compaction` (below) still sets one model's trigger in tokens and beats the percentage for that model. Use it for a model whose advertised window is far bigger than what a small model can keep track of.
 - `--no-auto-compact` skips all of this.
 
