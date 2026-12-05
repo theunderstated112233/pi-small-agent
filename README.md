@@ -12,6 +12,8 @@ A setup for the [Pi coding agent](https://pi.dev) that helps small (~9B) models 
 
 Web search comes from [@blazer2k/pi-searxng](https://www.npmjs.com/package/@blazer2k/pi-searxng), pinned to the reviewed version 0.3.1. It needs a SearXNG instance with the `json` format enabled (`search.formats` in its `settings.yml`).
 
+Compaction by percentage comes from [pi-auto-compact](https://www.npmjs.com/package/pi-auto-compact), pinned to the reviewed version 1.4.0.
+
 ## Install
 
 Requires `pi` and `python3`.
@@ -26,7 +28,7 @@ Or non-interactively:
 
 ```sh
 ./install.sh --searxng-url http://<your-searxng>:8888 --allow-private-urls \
-             --compaction openrouter/qwen/qwen3.5-9b:262144:48k
+             --compact-at 70 --compaction openrouter/qwen/qwen3.5-9b:262144:48k
 ```
 
 ### Web search backend
@@ -41,13 +43,24 @@ web_search needs a SearXNG instance with JSON output enabled. If you give no fla
   - Remove it with `./install.sh --remove-searxng`.
 - **Skip:** web_search then tries `http://localhost:8888`. Rerun the installer later to set it.
 
+### Compaction
+
+By default, Pi compacts when the context is `reserveTokens` (16384) short of the model's window. That is a fixed number, so a 32k model compacts at half full and a 128k model at 87%. The installer adds pi-auto-compact, which compacts at a percentage of whatever model is active:
+
+- **Threshold:** 78% by default. Set it with `--compact-at PCT` (30–98), or in Pi with `/compact-threshold PCT`. Run `/compact-threshold` with no argument to see the threshold and where Pi's own compaction kicks in. It compacts before a prompt is sent and between tool batches during a run.
+- **Pi's own trigger** moves to `window - 4096`, so the percentage decides and Pi's check stays as a late safety net. The installer sets this only if `compaction.reserveTokens` isn't already in your settings.
+- **Recent history kept verbatim** drops from Pi's 20k to 8k tokens (`--keep-recent TOKENS` to change), so compacting still frees room on a 32k window. This is also set only if you haven't set it yourself, unless you pass the flag.
+- **llama.cpp router mode:** Pi's built-in `llama.cpp` provider takes each preset's window from the router. A loaded model reports its real `n_ctx`. An unloaded one uses the preset's `-c`/`ctx-size`; a preset without one counts as 128k until it is first loaded. So each preset gets its own threshold with no per-model setup. Connect Pi with `/login llama.cpp` (router URL, empty key): in Pi 1.8.0 the `LLAMA_BASE_URL` variable alone leaves the provider with no models.
+- `--compaction` (below) still sets one model's trigger in tokens and beats the percentage for that model. Use it for a model whose advertised window is far bigger than what a small model can keep track of.
+- `--no-auto-compact` skips all of this.
+
 ### Options
 
 - **Safe to re-run.** `settings.json` is backed up before each run. An existing `AGENTS.md` is moved aside, not deleted.
 - **The extension loads from this folder**, so keep the folder where it is. Updating it (`git pull`) updates Pi.
 - **`--allow-private-urls`** lets web_fetch read LAN addresses. bash can `curl` them anyway.
-- **`--compaction PROVIDER/MODEL:WINDOW:AT`** makes that model compact at `AT` tokens instead of near its advertised window. Small models lose track long before their limit. Use the exact `provider/modelId` Pi shows, and for a local model the context size you actually run it with, for example `llama-cpp/qwen3-27b:132k:80k`. Repeat the flag for more models.
-- **Uninstall:** `./install.sh --uninstall`. It keeps `MACHINE.md` and the small config files.
+- **`--compaction PROVIDER/MODEL:WINDOW:AT`** makes that model compact at `AT` tokens instead of near its advertised window. Small models lose track long before their limit. Use the exact `provider/modelId` Pi shows, and for a local model the context size you actually run it with, for example `llama.cpp/qwen3-27b:132k:80k`. Repeat the flag for more models.
+- **Uninstall:** `./install.sh --uninstall`. It keeps `MACHINE.md`, the small config files and the compaction settings.
 
 ## Machine notes
 
@@ -68,4 +81,4 @@ The test installs into a throwaway Pi config dir. It runs a scripted mock model 
 
 ## License
 
-MIT, see [LICENSE](LICENSE). pi-searxng, which the installer downloads, has its own license.
+MIT, see [LICENSE](LICENSE). pi-searxng and pi-auto-compact, which the installer downloads, have their own licenses.

@@ -10,9 +10,14 @@
 #   4. writes a starter <agent dir>/MACHINE.md from what it detects (never overwrites)
 #   5. web search backend: your SearXNG URL, or a local one it sets up (asks if run
 #      interactively), plus optional LAN fetching and per-model compaction (see --help)
+#   6. installs pi-auto-compact (pinned): compaction at a percentage of each model's window
 set -euo pipefail
 
 SEARXNG_PKG="npm:@blazer2k/pi-searxng@0.3.1"
+COMPACT_PKG="npm:pi-auto-compact@1.4.0"
+# Pi's own trigger (window - reserveTokens) only stays as a late safety net, so the
+# percentage decides; and keep less verbatim history, so compaction frees room on 32k windows.
+SAFETY_RESERVE=4096 DEFAULT_KEEP=8192
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXT="$REPO/small-agent"
 RULES="$REPO/config/AGENTS.md"
@@ -33,13 +38,21 @@ Usage: $0 [options]
   --remove-searxng         Stop and delete the local searxng-pi (with or without --uninstall).
   --allow-private-urls     Let web_fetch read LAN/Tailscale addresses (off by default in
                            pi-searxng; bash can curl them anyway).
-  --compaction SPEC        Make a model compact early. SPEC is PROVIDER/MODEL:WINDOW:AT, e.g.
+  --compact-at PCT         Compact when context reaches PCT% of the model's window (30-98,
+                           default 78). Works per model, e.g. llama.cpp router presets with
+                           different context sizes.
+  --keep-recent TOKENS     Recent history kept verbatim after compaction (default 8k; Pi's
+                           own default is 20k, too much for a 32k window).
+  --no-auto-compact        Skip pi-auto-compact; keep Pi's fixed compaction trigger.
+  --compaction SPEC        Make one model compact at a token count (beats --compact-at for that
+                           model). SPEC is PROVIDER/MODEL:WINDOW:AT, e.g.
                            openrouter/qwen/qwen3.5-9b:262144:48k (window 262144, compact at 48k)
-                           or llama-cpp/qwen3-27b:132k:80k. Repeatable.
+                           or llama.cpp/qwen3-27b:132k:80k. Repeatable.
   --no-web                 Skip installing pi-searxng.
   --agent-dir DIR          Pi config dir (default: \$PI_CODING_AGENT_DIR or ~/.pi/agent).
-  --uninstall              Remove the extension, pi-searxng and the AGENTS.md link.
-                           MACHINE.md and the small config files are kept.
+  --uninstall              Remove the extension, pi-searxng, pi-auto-compact and the AGENTS.md
+                           link. MACHINE.md, the small config files and compaction settings
+                           are kept.
   -h, --help               Show this help.
 EOF
 }
@@ -52,7 +65,7 @@ die() { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 SEARXNG_URL="" ALLOW_PRIVATE=0 NO_WEB=0 UNINSTALL=0
 SETUP_SEARXNG=0 SX_PORT=8888 SX_LISTEN=127.0.0.1 REMOVE_SEARXNG=0 SX_LOCAL=0
-COMPACTIONS=()
+COMPACTIONS=() COMPACT_AT="" KEEP_RECENT="" NO_COMPACT=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--searxng-url) SEARXNG_URL="${2:?--searxng-url needs a URL}"; shift 2 ;;
@@ -62,6 +75,9 @@ while [ $# -gt 0 ]; do
 		--remove-searxng) REMOVE_SEARXNG=1; shift ;;
 		--allow-private-urls) ALLOW_PRIVATE=1; shift ;;
 		--compaction) COMPACTIONS+=("${2:?--compaction needs PROVIDER/MODEL:WINDOW:AT}"); shift 2 ;;
+		--compact-at) COMPACT_AT="${2:?--compact-at needs a percentage}"; shift 2 ;;
+		--keep-recent) KEEP_RECENT="${2:?--keep-recent needs a token count}"; shift 2 ;;
+		--no-auto-compact) NO_COMPACT=1; shift ;;
 		--no-web) NO_WEB=1; shift ;;
 		--agent-dir) AGENT_DIR="${2:?--agent-dir needs a directory}"; shift 2 ;;
 		--uninstall) UNINSTALL=1; shift ;;
@@ -120,6 +136,12 @@ elif op == "set":  # set KEY JSON_VALUE (top level)
     value = json.loads(args[1])
     changed = data.get(args[0]) != value
     data[args[0]] = value
+elif op == "compaction-default":  # compaction-default KEY VALUE [force]: global value, set only if unset
+    block = data.setdefault("compaction", {})
+    if args[0] in block and args[2:] != ["force"]:
+        print(f"kept {block[args[0]]}"); sys.exit(0)
+    changed = block.get(args[0]) != int(args[1])
+    block[args[0]] = int(args[1])
 elif op == "compaction":  # compaction MODEL RESERVE KEEP
     entry = {"reserveTokens": int(args[1]), "keepRecentTokens": int(args[2])}
     overrides = data.setdefault("compaction", {}).setdefault("modelOverrides", {})
@@ -154,12 +176,13 @@ if [ "$UNINSTALL" = 1 ]; then
 	backup_once "$SETTINGS"
 	[ "$(json "$SETTINGS" rm-ext "$EXT")" = changed ] && ok "extension unregistered" || say "extension was not registered"
 	if json "$SETTINGS" has-package "$SEARXNG_PKG"; then pi --agent-dir "$AGENT_DIR" remove "$SEARXNG_PKG" >/dev/null && ok "pi-searxng removed"; fi
+	if json "$SETTINGS" has-package "$COMPACT_PKG"; then pi --agent-dir "$AGENT_DIR" remove "$COMPACT_PKG" >/dev/null && ok "pi-auto-compact removed"; fi
 	if [ -L "$AGENT_DIR/AGENTS.md" ] && [ "$(readlink "$AGENT_DIR/AGENTS.md")" = "$RULES" ]; then
 		rm "$AGENT_DIR/AGENTS.md" && ok "AGENTS.md link removed"
 		last=$(ls -t "$AGENT_DIR"/AGENTS.md.backup-* 2>/dev/null | head -1 || true)
 		[ -n "$last" ] && say "your previous AGENTS.md is at $last"
 	fi
-	say "kept: MACHINE.md, small-agent.json, pi-searxng.json, compaction overrides"
+	say "kept: MACHINE.md, small-agent.json, pi-searxng.json, pi-auto-compact.json, compaction settings"
 	if [ "$REMOVE_SEARXNG" = 1 ]; then searxng_local_remove
 	elif [ -f "$SX_UNIT" ]; then say "kept: local SearXNG (searxng-pi); remove it with --uninstall --remove-searxng"; fi
 	exit 0
@@ -268,6 +291,42 @@ fi
 if [ "$ALLOW_PRIVATE" = 1 ]; then
 	ok "web_fetch may read private addresses ($(json "$AGENT_DIR/pi-searxng.json" set allowPrivateUrls true))"
 fi
+# 6. compaction by percentage
+if [ "$NO_COMPACT" = 1 ]; then
+	say "skipping pi-auto-compact (--no-auto-compact)"
+	[ -z "$COMPACT_AT$KEEP_RECENT" ] || warn "--compact-at/--keep-recent ignored with --no-auto-compact"
+else
+	if [ -n "$COMPACT_AT" ]; then
+		case "$COMPACT_AT" in *[!0-9]*|"") die "--compact-at wants a whole percentage, e.g. 70" ;; esac
+		[ "$COMPACT_AT" -ge 30 ] && [ "$COMPACT_AT" -le 98 ] || die "--compact-at must be 30-98"
+	fi
+	[ -z "$KEEP_RECENT" ] || keep=$(tokens "$KEEP_RECENT")
+	if json "$SETTINGS" has-package "$COMPACT_PKG"; then
+		ok "pi-auto-compact already installed"
+	else
+		pi --agent-dir "$AGENT_DIR" install "$COMPACT_PKG" >/dev/null || die "pi install $COMPACT_PKG failed"
+		ok "pi-auto-compact installed ($COMPACT_PKG)"
+	fi
+	if [ -n "$COMPACT_AT" ]; then
+		ok "compacts at $COMPACT_AT% of the model's window ($(json "$AGENT_DIR/pi-auto-compact.json" set threshold "$COMPACT_AT"))"
+	else
+		t=$(json "$AGENT_DIR/pi-auto-compact.json" get threshold)
+		ok "compacts at ${t:-78}% of the model's window (change: --compact-at PCT or /compact-threshold in pi)"
+	fi
+	r=$(json "$SETTINGS" compaction-default reserveTokens "$SAFETY_RESERVE")
+	case "$r" in
+		"kept $SAFETY_RESERVE") ok "Pi's own trigger already at window - $SAFETY_RESERVE (safety net)" ;;
+		kept*) say "your compaction.reserveTokens (${r#kept }) stays; Pi compacts on its own at window minus that" ;;
+		*) ok "Pi's own trigger moved to window - $SAFETY_RESERVE, as a safety net ($r)" ;;
+	esac
+	if [ -n "$KEEP_RECENT" ]; then r=$(json "$SETTINGS" compaction-default keepRecentTokens "$keep" force)
+	else r=$(json "$SETTINGS" compaction-default keepRecentTokens "$DEFAULT_KEEP"); fi
+	case "$r" in
+		"kept $DEFAULT_KEEP") ok "keeps $DEFAULT_KEEP recent tokens after compacting (unchanged)" ;;
+		kept*) say "your compaction.keepRecentTokens (${r#kept }) stays (change: --keep-recent)" ;;
+		*) ok "keeps ${keep:-$DEFAULT_KEEP} recent tokens after compacting ($r)" ;;
+	esac
+fi
 for spec in ${COMPACTIONS[@]+"${COMPACTIONS[@]}"}; do
 	IFS=: read -r model window at <<<"$spec"
 	[ -n "$model" ] && [ -n "$window" ] && [ -n "$at" ] || die "bad --compaction '$spec' (want PROVIDER/MODEL:WINDOW:AT)"
@@ -284,3 +343,4 @@ if [ "$NO_WEB" = 0 ]; then
 else
 	say "Done. Start pi: the startup list should show small-agent."
 fi
+[ "$NO_COMPACT" = 1 ] || say "/compact-threshold in pi shows the threshold and where Pi's own compaction kicks in."
