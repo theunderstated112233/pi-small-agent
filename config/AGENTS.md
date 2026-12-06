@@ -3,6 +3,7 @@
 ## Search before guessing
 - When you hit an error you don't recognize (an error code, kernel/driver message, failed build, odd exit code), web_search the exact key line first, then web_fetch the best result. Don't guess at causes or try one variation after another.
 - Also search for versions, release dates, config options and command flags you aren't sure of. Your knowledge is older than today's date.
+- When searching for forums like Reddit, stagger your search queries to avoid rate limit.
 
 ## Find out before acting
 - Know which machine a command belongs on. The bash tool runs on this machine. Commands for another device must go through ssh (see `<machine>`). If a service you expect is missing, first check that you are on the right machine.
